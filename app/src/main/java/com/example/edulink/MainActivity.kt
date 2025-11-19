@@ -5,21 +5,26 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
 import android.net.Uri
 import android.content.Context
 import androidx.compose.ui.platform.LocalContext  // Needed to get context for file access
 // --- ICON IMPORTS ---
+import com.google.gson.annotations.SerializedName
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Attachment
-import androidx.compose.material.icons.filled.Comment
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -27,17 +32,14 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.ShoppingBasket
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.StarBorder
+
 // AutoMirrored Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.LiveHelp
@@ -48,6 +50,8 @@ import androidx.compose.material3.* // Includes HorizontalDivider and core M3 Co
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -55,22 +59,24 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.*
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.google.gson.annotations.SerializedName
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.POST
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.Query
+import retrofit2.http.DELETE
+import retrofit2.http.Path
 import retrofit2.Response
 import retrofit2.HttpException
 import java.io.IOException
@@ -88,6 +94,9 @@ import okio.source // For custom RequestBody
 import android.content.ContentResolver
 import android.provider.OpenableColumns
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.util.Log
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 // REQUIRED IMPORT for experimental Material 3 APIs
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -96,6 +105,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.heightIn // For setting max height in LazyColumn
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.style.TextOverflow
+import io.socket.client.IO
+import io.socket.client.Socket
+import org.json.JSONObject
 
 // ********************************************************************
 // ********** 1. NETWORK DATA CLASSES (MODELS) ************************
@@ -105,18 +117,40 @@ data class UserProfile(
     @SerializedName("_id") val id: String,
     val name: String,
     val email: String,
-    val phoneNumber: String?,
-    val bio: String?,
-    val institution: String?,
-    val notificationsEnabled: Boolean,
+    val phoneNumber: String? = null,
+    val bio: String? = null,
+    val institution: String? = null,
+    val notificationsEnabled: Boolean = true,
     val uploadedResources: List<ResourceHeader> = emptyList(),
     val bookmarkedResources: List<ResourceHeader> = emptyList()
 )
+
 // ResourceHeader used for lists of resources in the profile
 data class ResourceHeader(
     @SerializedName("_id") val id: String,
     val title: String,
-    val type: String = "PDF" // Added type for display
+    @SerializedName("fileType") val fileType: String? = null,
+    @SerializedName("fileUrl") val fileUrl: String = "",
+    val description: String? = null,
+    val subject: String? = null,
+    val category: String? = null,
+    val type: String? = null
+)
+
+data class Resource(
+    @SerializedName("id") val id: String,
+    val title: String,
+    val description: String? = null,
+    val subject: String? = null,
+    val category: String? = null,
+    val uploaderName: String? = null, // To display who uploaded it
+    val uploadDate: String? = null,   // Date of upload (nullable)
+    val fileType: String? = null,     // e.g., "application/pdf"
+    val fileUrl: String = "",
+    val downloadCount: Int = 0,
+    val rating: Double = 0.0,
+    val commentsCount: Int = 0,
+    val isBookmarked: Boolean = false
 )
 // --- Data class for Resource Upload Metadata ---
 data class ResourceUploadMetadata(
@@ -133,15 +167,17 @@ data class UploadResponse(
 data class SignupRequest(
     val name: String,
     val email: String,
-    val password: String,
     val phoneNumber: String?,
-    val notificationsEnabled: Boolean = true
+    val password: String,
+    val notificationsEnabled: Boolean
 )
+
 data class LoginRequest(
-    @SerializedName("email")
+    @SerializedName("emailOrPhone")
     val emailOrPhone: String,
     val password: String
 )
+
 data class AuthResponse(
     val token: String,
     val user: BasicUser
@@ -152,33 +188,100 @@ data class BasicUser(
     val email: String
 )
 
+data class MessageResponse(val msg: String)
+
+data class BasicResponse(val msg: String)
+
+data class NewsArticle(
+    val title: String,
+    val description: String?,
+    val url: String,
+    val imageUrl: String?,
+    val publishedAt: String?,
+    val source: String?
+)
+
+data class ChatMessage(
+    val username: String,
+    val message: String,
+    val timestamp: String
+)
+
+data class NewsUiState(
+    val isLoading: Boolean = false,
+    val news: List<NewsArticle> = emptyList(),
+    val error: String? = null
+)
+
+data class ResourceUiState(
+    val profile: UserProfile? = null,
+    val feedResources: List<Resource> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val uploadSuccess: String? = null
+)
+
 // ********************************************************************
 // ********** 2. RETROFIT SETUP AND API INTERFACE *********************
 // ********************************************************************
 interface EduLinkApi {
     @POST("auth/signup")
     suspend fun signup(@Body request: SignupRequest): Response<AuthResponse>
+
     @POST("auth/login")
     suspend fun login(@Body request: LoginRequest): Response<AuthResponse>
+
     @GET("users/me")
-    suspend fun getMyProfile(@Header("x-auth-token") token: String): Response<UserProfile>
-    // API endpoint for file upload (Multipart)
-    @Multipart
-    @POST("resources/upload") // Example route
-    suspend fun uploadResource(
+    suspend fun getMyProfile(@Header("x-auth-token") authHeader: String): Response<UserProfile>
+
+    @GET("resources/myuploads")
+    suspend fun getMyUploads(@Header("x-auth-token") token: String): Response<List<Resource>>
+
+    @GET("resources/feed")
+    suspend fun getResourceFeedFiltered(
         @Header("x-auth-token") token: String,
+        @Query("search") search: String,
+        @Query("category") category: String
+    ): Response<List<Resource>>
+
+
+    @GET("news")
+    suspend fun getEducationalNews(
+        @Query("category") category: String
+    ): Response<List<NewsArticle>>
+
+    @GET("resources/feed")
+    suspend fun getResourceFeed(@Header("x-auth-token") authHeader: String): Response<List<Resource>>
+
+    @Multipart
+    @POST("resources/upload")
+    suspend fun uploadResource(
+        @Header("x-auth-token") authHeader: String,
         @Part("title") title: RequestBody,
         @Part("description") description: RequestBody,
         @Part("subject") subject: RequestBody,
         @Part("category") category: RequestBody,
-        @Part file: MultipartBody.Part // The actual file part
+        @Part file: MultipartBody.Part
     ): Response<UploadResponse>
+
+    // bookmarks
+    @POST("resources/bookmark/{id}")
+    suspend fun bookmarkResource(
+        @Header("x-auth-token") token: String,
+        @Path("id") resourceId: String
+    ): Response<BasicResponse>
+
+    @DELETE("resources/bookmark/{id}")
+    suspend fun unBookmarkResource(
+        @Header("x-auth-token") token: String,
+        @Path("id") resourceId: String
+    ): Response<BasicResponse>
 }
 
 object RetrofitClient {
-    // IMPORTANT: Please update this IP address (172.16.63.176) to the actual IP where your backend
-    // server is running.
-    internal const val BASE_URL = "http://192.168.1.37:5000/api/"
+    internal const val BASE_URL = "http://172.16.62.63:5000/api/" // keep API base (with trailing api/)
+    internal val FILE_BASE_URL: String = if (BASE_URL.endsWith("/api/")) BASE_URL.removeSuffix("/api/") else BASE_URL.removeSuffix("/") // e.g. http://172.16.62.63:5000
+
     private val retrofit: Retrofit by lazy {
         Retrofit.Builder()
             .baseUrl(BASE_URL)
@@ -189,6 +292,102 @@ object RetrofitClient {
         retrofit.create(EduLinkApi::class.java)
     }
 }
+
+object SocketManager {
+    private const val SOCKET_URL = "http://172.16.62.63:5000"  // or your local IP
+
+    private val options = IO.Options().apply {
+        reconnection = true
+        forceNew = true
+    }
+
+    val socket: Socket = IO.socket(SOCKET_URL, options)
+
+    // Connect to the socket
+    fun connect() {
+        if (!socket.connected()) socket.connect()
+    }
+
+    // Disconnect safely
+    fun disconnect() {
+        if (socket.connected()) socket.disconnect()
+    }
+
+    // Listen to socket events
+    fun on(event: String, callback: (Array<Any>) -> Unit) {
+        socket.on(event) { args ->
+            callback(args)
+        }
+    }
+    // Send messages
+    fun emit(event: String, data: Any) {
+        socket.emit(event, data)
+    }
+}
+
+
+class ForumViewModel : ViewModel() {
+
+    private lateinit var socket: Socket
+
+    var messages = mutableListOf<ChatMessage>()
+        private set
+
+    var currentMessage = ""
+
+    init {
+        connectSocket()
+    }
+
+    private fun connectSocket() {
+        try {
+            socket = IO.socket("http://172.16.62.63:5000")
+
+            socket.on(Socket.EVENT_CONNECT) {
+                Log.d("SOCKET", "Connected to chat server")
+            }
+
+            socket.on("receive_message") { args ->
+                if (args.isNotEmpty()) {
+                    val json = args[0] as JSONObject
+
+                    val msg = ChatMessage(
+                        username = json.getString("username"),
+                        message = json.getString("message"),
+                        timestamp = json.getString("timestamp")
+                    )
+
+                    viewModelScope.launch {
+                        messages.add(msg)
+                    }
+                }
+            }
+
+            socket.connect()
+
+        } catch (e: Exception) {
+            Log.e("SOCKET", "Error connecting: ${e.message}")
+        }
+    }
+
+    fun sendMessage(username: String, text: String) {
+        if (text.isNotBlank()) {
+            val msg = JSONObject().apply {
+                put("username", username)
+                put("message", text)
+                put("timestamp", System.currentTimeMillis().toString())
+            }
+
+            socket?.emit("send_message", msg)
+        }
+    }
+
+    override fun onCleared() {
+        socket.disconnect()
+        super.onCleared()
+    }
+}
+
 
 // ********************************************************************
 // ********** 3. FILE UPLOAD UTILITY CLASSES **************************
@@ -214,6 +413,32 @@ class UriRequestBody(
         }
     }
 }
+
+
+class NewsViewModel : ViewModel() {
+
+    var uiState by mutableStateOf(NewsUiState())
+        private set
+
+    fun fetchNews(category: String = "education") {
+        viewModelScope.launch {
+            uiState = uiState.copy(isLoading = true, error = null)
+            try {
+                val response = RetrofitClient.apiService.getEducationalNews(category)
+                if (response.isSuccessful && response.body() != null) {
+                    uiState = uiState.copy(news = response.body()!!, isLoading = false)
+                } else {
+                    uiState = uiState.copy(error = "Failed to load news", isLoading = false)
+                }
+            } catch (e: Exception) {
+                uiState = uiState.copy(error = "Network error: ${e.message}", isLoading = false)
+            }
+        }
+    }
+}
+
+
+
 // Helper function for safely getting the file name from a URI
 @SuppressLint("Range")
 fun getFileName(context: Context, uri: Uri): String? {
@@ -238,10 +463,12 @@ fun getFileName(context: Context, uri: Uri): String? {
 data class AuthUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
-    val validationMessage: String? = null, // NEW: For local validation errors
+    val validationMessage: String? = null,
     val isAuthenticated: Boolean = false,
-    val token: String? = null
+    val token: String? = null,
+    val user: BasicUser? = null
 )
+
 class AuthViewModel : ViewModel() {
     var uiState by mutableStateOf(AuthUiState())
         private set
@@ -260,18 +487,21 @@ class AuthViewModel : ViewModel() {
     private fun updateState(
         isLoading: Boolean = false,
         errorMessage: String? = null,
-        validationMessage: String? = uiState.validationMessage, // Ensure validation message persists if not explicitly cleared
+        validationMessage: String? = uiState.validationMessage,
         isAuthenticated: Boolean = uiState.isAuthenticated,
-        token: String? = uiState.token
+        token: String? = uiState.token,
+        user: BasicUser? = uiState.user
     ) {
         uiState = AuthUiState(
             isLoading = isLoading,
             errorMessage = errorMessage,
             validationMessage = validationMessage,
             isAuthenticated = isAuthenticated,
-            token = token
+            token = token,
+            user = user
         )
     }
+
 
     fun login(request: LoginRequest, onSuccess: () -> Unit) {
         viewModelScope.launch {
@@ -280,7 +510,11 @@ class AuthViewModel : ViewModel() {
                 val response = RetrofitClient.apiService.login(request)
                 if (response.isSuccessful && response.body() != null) {
                     val authResponse = response.body()!!
-                    updateState(isAuthenticated = true, token = authResponse.token)
+                    updateState(
+                        isAuthenticated = true,
+                        token = authResponse.token,
+                        user = authResponse.user
+                    )
                     onSuccess()
                 } else {
                     val errorMsg = response.errorBody()?.string()?.takeIf { it.isNotBlank() } ?: "Invalid credentials or API error"
@@ -320,12 +554,7 @@ class AuthViewModel : ViewModel() {
 }
 
 // --- Resource ViewModel (UPDATED FOR ERROR PARSING) ---
-data class ResourceUiState(
-    val profile: UserProfile? = null,
-    val isLoading: Boolean = false,
-    val errorMessage: String? = null,
-    val uploadSuccess: String? = null
-)
+
 class ResourceViewModel(private val authViewModel: AuthViewModel) : ViewModel() {
     var uiState by mutableStateOf(ResourceUiState())
         private set
@@ -361,6 +590,187 @@ class ResourceViewModel(private val authViewModel: AuthViewModel) : ViewModel() 
             }
         }
     }
+    // NEW: Function to fetch the general resource feed
+    fun fetchResourceFeed() {
+        val token = authViewModel.uiState.token
+        if (token == null) {
+            uiState = uiState.copy(errorMessage = "Authentication token is missing.")
+            return
+        }
+        viewModelScope.launch {
+            uiState = uiState.copy(isLoading = true, errorMessage = null)
+            try {
+                val response = RetrofitClient.apiService.getResourceFeed(token
+                )
+                if (response.isSuccessful && response.body() != null) {
+                    uiState = uiState.copy(feedResources = response.body()!!, isLoading = false)
+                } else {
+                    val errorMsg = response.errorBody()?.string() ?: "Failed to fetch resources."
+                    uiState = uiState.copy(errorMessage = errorMsg, isLoading = false)
+                }
+            } catch (e: Exception) {
+                uiState = uiState.copy(
+                    errorMessage = "Network error fetching feed: ${e.message}",
+                    isLoading = false
+                )
+            }
+        }
+    }
+    fun fetchMyUploads() {
+        val token = authViewModel.uiState.token
+        if (token == null) {
+            uiState = uiState.copy(errorMessage = "Authentication token is missing.")
+            return
+        }
+
+        viewModelScope.launch {
+            uiState = uiState.copy(isLoading = true, errorMessage = null)
+            try {
+                val response = RetrofitClient.apiService.getMyUploads(token)
+                if (response.isSuccessful && response.body() != null) {
+                    uiState = uiState.copy(
+                        feedResources = response.body()!!,
+                        isLoading = false
+                    )
+                } else {
+                    val errorMsg = response.errorBody()?.string() ?: "Failed to fetch my uploads."
+                    uiState = uiState.copy(errorMessage = errorMsg, isLoading = false)
+                }
+            } catch (e: Exception) {
+                uiState = uiState.copy(
+                    errorMessage = "Network error fetching uploads: ${e.message}",
+                    isLoading = false
+                )
+            }
+        }
+    }
+
+    fun fetchFilteredFeed(search: String, category: String) {
+        val token = authViewModel.uiState.token ?: return
+
+        viewModelScope.launch {
+            uiState = uiState.copy(isLoading = true, errorMessage = null)
+
+            try {
+                val response = RetrofitClient.apiService.getResourceFeedFiltered(
+                    token,
+                    search,
+                    category
+                )
+
+                if (response.isSuccessful && response.body() != null) {
+                    uiState = uiState.copy(
+                        feedResources = response.body()!!,
+                        isLoading = false
+                    )
+                } else {
+                    uiState = uiState.copy(
+                        errorMessage = "Failed to load filtered resources.",
+                        isLoading = false
+                    )
+                }
+            } catch (e: Exception) {
+                uiState = uiState.copy(
+                    errorMessage = "Network error: ${e.message}",
+                    isLoading = false
+                )
+            }
+        }
+    }
+
+    private val bookmarkInProgress = mutableSetOf<String>()
+
+    fun bookmark(resourceId: String) {
+        val token = authViewModel.uiState.token ?: run {
+            uiState = uiState.copy(errorMessage = "Not authenticated")
+            return
+        }
+
+        // prevent duplicate taps
+        if (!bookmarkInProgress.add(resourceId)) return
+
+        // Optimistic update
+        uiState = uiState.copy(
+            feedResources = uiState.feedResources.map {
+                if (it.id == resourceId) it.copy(isBookmarked = true) else it
+            }
+        )
+
+        viewModelScope.launch {
+            try {
+                val response = RetrofitClient.apiService.bookmarkResource(token, resourceId)
+                if (!response.isSuccessful) {
+                    // rollback optimistic update
+                    uiState = uiState.copy(
+                        feedResources = uiState.feedResources.map {
+                            if (it.id == resourceId) it.copy(isBookmarked = false) else it
+                        },
+                        errorMessage = response.errorBody()?.string() ?: "Failed to bookmark"
+                    )
+                } else {
+                    // optionally refresh profile/bookmarks
+                    fetchProfile()
+                }
+            } catch (e: Exception) {
+                // rollback and show error
+                uiState = uiState.copy(
+                    feedResources = uiState.feedResources.map {
+                        if (it.id == resourceId) it.copy(isBookmarked = false) else it
+                    },
+                    errorMessage = "Network error: ${e.message}"
+                )
+            } finally {
+                bookmarkInProgress.remove(resourceId)
+            }
+        }
+    }
+
+    fun unBookmark(resourceId: String) {
+        val token = authViewModel.uiState.token ?: run {
+            uiState = uiState.copy(errorMessage = "Not authenticated")
+            return
+        }
+
+        if (!bookmarkInProgress.add(resourceId)) return
+
+        // Optimistic removal
+        uiState = uiState.copy(
+            feedResources = uiState.feedResources.map {
+                if (it.id == resourceId) it.copy(isBookmarked = false) else it
+            }
+        )
+
+        viewModelScope.launch {
+            try {
+                val response = RetrofitClient.apiService.unBookmarkResource(token, resourceId)
+                if (!response.isSuccessful) {
+                    // rollback
+                    uiState = uiState.copy(
+                        feedResources = uiState.feedResources.map {
+                            if (it.id == resourceId) it.copy(isBookmarked = true) else it
+                        },
+                        errorMessage = response.errorBody()?.string() ?: "Failed to remove bookmark"
+                    )
+                } else {
+                    fetchProfile()
+                }
+            } catch (e: Exception) {
+                uiState = uiState.copy(
+                    feedResources = uiState.feedResources.map {
+                        if (it.id == resourceId) it.copy(isBookmarked = true) else it
+                    },
+                    errorMessage = "Network error: ${e.message}"
+                )
+            } finally {
+                bookmarkInProgress.remove(resourceId)
+            }
+        }
+    }
+
+    fun isBookmarkInProgress(resourceId: String): Boolean {
+        return bookmarkInProgress.contains(resourceId)
+    }
+
 
     // Function to handle the file upload, now accepting Uri and Context
     fun uploadResource(
@@ -397,13 +807,16 @@ class ResourceViewModel(private val authViewModel: AuthViewModel) : ViewModel() 
                 )
 
                 val response = RetrofitClient.apiService.uploadResource(
-                    token = token,
-                    title = titlePart,
-                    description = descriptionPart,
-                    subject = subjectPart,
-                    category = categoryPart,
-                    file = filePart
+                    token,   // only the token, no "Bearer "
+                    titlePart,
+                    descriptionPart,
+                    subjectPart,
+                    categoryPart,
+                    filePart
                 )
+
+
+
 
                 if (response.isSuccessful && response.body() != null) {
                     uiState = uiState.copy(
@@ -474,6 +887,9 @@ object EduLinkDestinations {
     const val FORGOT_PASSWORD_ROUTE = "forgot_password"
     const val SETTINGS_ROUTE = "settings"
     const val HELP_ROUTE = "help_support"
+    const val MY_UPLOADS_ROUTE = "my_uploads"
+    const val MY_BOOKMARKS_ROUTE = "my_bookmarks"
+
 }
 // --- Bottom Navigation ---
 sealed class BottomNavItem(val route: String, val icon: ImageVector, val label: String) {
@@ -486,15 +902,28 @@ sealed class BottomNavItem(val route: String, val icon: ImageVector, val label: 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // ⭐ Connect WebSocket for Forum Chat
+        SocketManager.connect()
+
         setContent {
             MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
                     EduLinkApp()
                 }
             }
         }
     }
+    override fun onDestroy() {
+        super.onDestroy()
+        // Disconnect socket safely to avoid memory leaks
+        SocketManager.disconnect()
+    }
 }
+
 
 @Composable
 fun EduLinkApp() {
@@ -516,6 +945,57 @@ fun EduLinkApp() {
         resourceViewModel = resourceViewModel
     )
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SearchAndFilterBar(
+    searchText: String,
+    onSearchChange: (String) -> Unit,
+    selectedCategory: String,
+    onCategoryChange: (String) -> Unit
+) {
+    Column {
+        // --- Search Bar ---
+        OutlinedTextField(
+            value = searchText,
+            onValueChange = onSearchChange,
+            placeholder = { Text("Search resources...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+        )
+
+        // --- Category Dropdown ---
+        var expanded by remember { mutableStateOf(false) }
+        val categories = listOf("All", "Notes", "Books", "Projects", "Courses", "Other", "Lecture Notes")
+
+        Box {
+            OutlinedButton(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = if (selectedCategory.isEmpty()) "Select Category" else selectedCategory)
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                categories.forEach { category ->
+                    DropdownMenuItem(
+                        text = { Text(category) },
+                        onClick = {
+                            expanded = false
+                            onCategoryChange(if (category == "All") "" else category)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
 
 @Composable
 fun AppNavHost(
@@ -551,6 +1031,16 @@ fun AppNavHost(
                 }
             )
         }
+
+        composable(EduLinkDestinations.MY_UPLOADS_ROUTE) {
+            MyUploadsScreen(resourceViewModel = resourceViewModel, onBack = mainNavController::popBackStack)
+        }
+
+        composable(EduLinkDestinations.MY_BOOKMARKS_ROUTE) {
+            MyBookmarksScreen(resourceViewModel = resourceViewModel, onBack = mainNavController::popBackStack)
+        }
+
+
         composable(EduLinkDestinations.FORGOT_PASSWORD_ROUTE) {
             ForgotPasswordScreen(onBack = mainNavController::popBackStack)
         }
@@ -709,7 +1199,13 @@ fun SignupScreen(viewModel: AuthViewModel, onSignupComplete: () -> Unit) {
 
                     viewModel.clearMessages() // Clear local message if validation passes
 
-                    val request = SignupRequest(name, email, password, phone.takeIf { it.isNotBlank() }, notificationsEnabled)
+                    val request = SignupRequest(
+                        name = name,
+                        email = email,
+                        phoneNumber = phone.takeIf { it.isNotBlank() },
+                        password = password,
+                        notificationsEnabled = notificationsEnabled
+                    )
                     viewModel.signup(request) { onSignupComplete() }
                 },
                 modifier = Modifier.fillMaxWidth().height(50.dp).padding(top = 16.dp),
@@ -757,26 +1253,115 @@ fun ProfileDetailRow(icon: ImageVector, label: String, value: String) {
 }
 
 @Composable
-fun ResourceListSection(title: String, resources: List<ResourceHeader>, onResourceClick: (String) -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))) {
+fun ResourceListSection(
+    title: String,
+    resources: List<ResourceHeader>,
+    onResourceClick: (String) -> Unit
+) {
+    val context = LocalContext.current
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+        )
+    ) {
+
         Column(Modifier.padding(16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 8.dp))
+
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
             HorizontalDivider(Modifier.padding(bottom = 8.dp))
+
             if (resources.isEmpty()) {
+
                 Text("No resources found.", style = MaterialTheme.typography.bodyMedium)
+
             } else {
+
                 resources.take(5).forEachIndexed { index, resource ->
-                    Row(modifier = Modifier.fillMaxWidth().clickable { onResourceClick(resource.id) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val icon = when (resource.type) { "PDF" -> Icons.Default.PictureAsPdf; "DOCX" -> Icons.Default.Description; "PPT" -> Icons.Default.Attachment; "VIDEO" -> Icons.Default.Attachment; "NOTES" -> Icons.Default.Description; else -> Icons.Default.Attachment }
-                        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(24.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+
+                                // OPEN FILE
+                                if (resource.fileUrl.isNotEmpty()) {
+                                    val url = RetrofitClient.FILE_BASE_URL + "/" + resource.fileUrl.trimStart('/')
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                } else {
+                                    onResourceClick(resource.id)
+                                }
+
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+
+                        // USE fileType, NOT type
+                        val icon = when {
+                            resource.fileType?.contains("pdf", ignoreCase = true) == true ->
+                                Icons.Default.PictureAsPdf
+
+                            resource.fileType?.contains("doc", ignoreCase = true) == true ||
+                                    resource.fileType?.contains("docx", ignoreCase = true) == true ->
+                                Icons.Default.Description
+
+                            resource.fileType?.contains("ppt", ignoreCase = true) == true ||
+                                    resource.fileType?.contains("pptx", ignoreCase = true) == true ->
+                                Icons.Default.Attachment
+
+                            resource.fileType?.contains("video", ignoreCase = true) == true ||
+                                    resource.fileType?.contains("mp4", ignoreCase = true) == true ->
+                                Icons.Default.Attachment
+
+                            else -> Icons.Default.Attachment
+                        }
+
+
+                        Icon(
+                            icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+
                         Spacer(Modifier.width(8.dp))
-                        Text(resource.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "View", modifier = Modifier.size(16.dp).rotate(180f))
+
+                        Text(
+                            resource.title,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "View",
+                            modifier = Modifier.size(16.dp).rotate(180f)
+                        )
                     }
-                    if (index < resources.size - 1 && index < 4) { HorizontalDivider(color = Color.Gray.copy(alpha = 0.2f)) }
+
+                    if (index < resources.size - 1 && index < 4) {
+                        HorizontalDivider(color = Color.Gray.copy(alpha = 0.2f))
+                    }
                 }
+
                 if (resources.size > 5) {
-                    TextButton(onClick = { /* Navigate to full list */ }, modifier = Modifier.align(Alignment.End)) {
+                    TextButton(
+                        onClick = { /* TODO */ },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
                         Text("View all (${resources.size})")
                     }
                 }
@@ -861,6 +1446,58 @@ fun ProfileScreen(onBack: () -> Unit, resourceViewModel: ResourceViewModel, onRe
     }
 }
 
+
+@Composable
+fun CategoryDropdown(
+    selectedCategory: String,
+    onCategorySelected: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    val categories = listOf(
+        "All",
+        "Notes",
+        "Books",
+        "Projects",
+        "Courses",
+        "Other",
+        "Lecture Notes"
+    )
+
+    Box {
+        OutlinedTextField(
+            value = selectedCategory,
+            onValueChange = { },
+            readOnly = true,
+            label = { Text("Category") },
+            modifier = Modifier.fillMaxWidth(),
+            trailingIcon = {
+                Icon(
+                    imageVector = Icons.Default.ArrowDropDown,
+                    contentDescription = "Dropdown",
+                    modifier = Modifier.clickable { expanded = true }
+                )
+            }
+        )
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            categories.forEach { category ->
+                DropdownMenuItem(
+                    text = { Text(category) },
+                    onClick = {
+                        onCategorySelected(category)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+
 // --- UPDATED POST SCREEN (Real File Picker) ---
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -928,14 +1565,12 @@ fun PostScreen(resourceViewModel: ResourceViewModel) {
             enabled = !uiState.isLoading
         )
         // Dropdown for Category (simulated for simplicity)
-        OutlinedTextField(
-            value = category,
-            onValueChange = { /* Handle change if using a real dropdown */ },
-            label = { Text("Category") },
-            modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
-            readOnly = true,
-            enabled = !uiState.isLoading
+        CategoryDropdown(
+            selectedCategory = category,
+            onCategorySelected = { category = it }
         )
+        Spacer(modifier = Modifier.height(24.dp))
+
 
         // File Picker/Uploader
         Card(
@@ -997,6 +1632,542 @@ fun PostScreen(resourceViewModel: ResourceViewModel) {
         }
     }
 }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MyUploadsScreen(
+    onBack: () -> Unit,
+    resourceViewModel: ResourceViewModel,
+    onResourceClick: (String) -> Unit = {}
+) {
+    LaunchedEffect(Unit) { resourceViewModel.fetchMyUploads() }
+    val uiState = resourceViewModel.uiState
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("My Uploads") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(12.dp)
+        ) {
+            when {
+                uiState.isLoading ->
+                    Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+
+                uiState.errorMessage != null ->
+                    Text("Error: ${uiState.errorMessage}", color = MaterialTheme.colorScheme.error)
+
+                uiState.feedResources.isEmpty() ->
+                    Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        Text("No uploads yet.")
+                    }
+
+                else ->
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(uiState.feedResources) { resource ->
+                            ResourceCard(
+                                resource = resource,
+                                resourceViewModel = resourceViewModel,
+                                onClick = onResourceClick
+                            )
+                        }
+                    }
+            }
+        }
+    }
+}
+
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MyBookmarksScreen(
+    onBack: () -> Unit,
+    resourceViewModel: ResourceViewModel,
+    onResourceClick: (String) -> Unit = {}
+) {
+    LaunchedEffect(Unit) { resourceViewModel.fetchProfile() }
+
+    val uiState = resourceViewModel.uiState
+    val bookmarks = uiState.profile?.bookmarkedResources ?: emptyList()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("My Bookmarks") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(12.dp)
+        ) {
+            when {
+                uiState.isLoading ->
+                    Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+
+                uiState.errorMessage != null ->
+                    Text("Error: ${uiState.errorMessage}", color = MaterialTheme.colorScheme.error)
+
+                bookmarks.isEmpty() ->
+                    Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        Text("No bookmarked resources.")
+                    }
+
+                else ->
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(bookmarks) { header ->
+                            val resource = Resource(
+                                id = header.id,
+                                title = header.title ?: "",
+                                description = header.description ?: "",
+                                subject = header.subject ?: "",
+                                category = header.category ?: "",
+                                uploaderName =  "Unknown",
+                                uploadDate = null,
+                                fileType = header.fileType,
+                                fileUrl = header.fileUrl ?: "",
+                                isBookmarked = true
+                            )
+
+                        ResourceCard(
+                                resource = resource,
+                                resourceViewModel = resourceViewModel,
+                                onClick = onResourceClick
+                            )
+                        }
+                    }
+            }
+        }
+    }
+}
+
+@Composable
+fun UploadedResourceItem(resource: Resource) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = resource.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = resource.description ?: "No description provided",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "Subject: ${resource.subject}",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            Text(
+                text = "Category: ${resource.category}",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "File: ${resource.fileType}",
+                color = Color(0xFF5555FF),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
+fun NewsScreen(newsViewModel: NewsViewModel = viewModel()) {
+
+    val uiState = newsViewModel.uiState
+    var selectedCategory by remember { mutableStateOf("education") }
+
+    LaunchedEffect(selectedCategory) {
+        newsViewModel.fetchNews(selectedCategory)
+    }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+
+        Text("Educational News", style = MaterialTheme.typography.headlineLarge)
+
+        Spacer(Modifier.height(12.dp))
+
+        // CATEGORY FILTER
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val categories = listOf(
+                "education" to "All",
+                "exams" to "Exams",
+                "policy" to "Policy",
+                "school" to "School",
+            )
+
+            categories.forEach { (key, label) ->
+                FilterChip(
+                    selected = selectedCategory == key,
+                    onClick = { selectedCategory = key },
+                    label = { Text(label) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        when {
+            uiState.isLoading -> {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+            uiState.error != null -> {
+                Text("Error: ${uiState.error}", color = Color.Red)
+            }
+            uiState.news.isEmpty() -> {
+                Text("No news available.")
+            }
+            else -> {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(uiState.news) { article ->
+                        NewsCard(article)
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun NewsCard(article: NewsArticle) {
+
+    val context = LocalContext.current
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(article.url))
+                context.startActivity(intent)
+            },
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+
+            article.imageUrl?.let {
+                AsyncImage(
+                    model = it,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+
+            Text(article.title, fontWeight = FontWeight.Bold)
+
+            article.description?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                "Source: ${article.source}",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.Gray
+            )
+        }
+    }
+}
+
+
+@Composable
+fun EmojiPicker(onEmojiPicked: (EmojiItem) -> Unit) {
+
+    val emojis = listOf(
+        EmojiItem("😀"), EmojiItem("😂"), EmojiItem("😍"),
+        EmojiItem("👍"), EmojiItem("🎉"), EmojiItem("🙏")
+    )
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0xFFF3E5F5))
+            .padding(8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly
+    ) {
+        emojis.forEach { emoji ->
+            Text(
+                text = emoji.unicode,
+                fontSize = MaterialTheme.typography.headlineMedium.fontSize,
+                modifier = Modifier
+                    .padding(8.dp)
+                    .clickable { onEmojiPicked(emoji) }
+            )
+        }
+    }
+}
+
+data class EmojiItem(val unicode: String)
+
+
+@Composable
+fun ForumScreen(viewModel: ForumViewModel = viewModel(), username: String) {
+
+    val messages = viewModel.messages
+    var emojiVisible by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf("") }
+
+    Column(Modifier.fillMaxSize()) {
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .padding(12.dp),
+            reverseLayout = true
+        ) {
+            items(messages.reversed()) { msg ->
+                ChatBubble(msg, isCurrentUser = msg.username == username)
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+
+            IconButton(onClick = { emojiVisible = !emojiVisible }) {
+                Icon(Icons.Filled.EmojiEmotions, contentDescription = "Emoji")
+            }
+
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Type a message") }
+            )
+
+            IconButton(
+                onClick = {
+                    if (text.isNotBlank()) {
+                        viewModel.sendMessage(username, text)
+                        text = ""
+                    }
+                }
+            ) {
+                Icon(Icons.Default.Send, contentDescription = "Send")
+            }
+        }
+
+        if (emojiVisible) {
+            EmojiPicker { emoji ->
+                text += emoji.unicode
+                emojiVisible = false
+            }
+        }
+    }
+}
+
+
+@Composable
+fun ChatBubble(message: ChatMessage, isCurrentUser: Boolean) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isCurrentUser) Arrangement.End else Arrangement.Start
+    ) {
+        Box(
+            Modifier
+                .background(
+                    if (isCurrentUser) Color(0xFFD1C4E9) else Color(0xFFEDE7F6),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .padding(12.dp)
+        ) {
+            Column {
+                Text(message.username, fontWeight = FontWeight.Bold)
+                Text(message.message)
+            }
+        }
+    }
+}
+
+
+
+@Composable
+fun ResourcesScreen(
+    resourceViewModel: ResourceViewModel,
+    onResourceClick: (String) -> Unit
+) {
+    val uiState = resourceViewModel.uiState
+
+    var search by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("") }
+
+    // Load initial feed
+    LaunchedEffect(Unit) { resourceViewModel.fetchFilteredFeed("", "") }
+
+    Column(modifier = Modifier
+        .fillMaxSize()
+        .padding(16.dp)) {
+
+        Text("Resource Feed", style = MaterialTheme.typography.headlineLarge)
+
+        Spacer(Modifier.height(12.dp))
+
+        // --- Search + Filter UI ---
+        SearchAndFilterBar(
+            searchText = search,
+            onSearchChange = {
+                search = it
+                resourceViewModel.fetchFilteredFeed(search, category)
+            },
+            selectedCategory = category,
+            onCategoryChange = {
+                category = it
+                resourceViewModel.fetchFilteredFeed(search, category)
+            }
+        )
+
+        Spacer(Modifier.height(16.dp))
+
+        when {
+            uiState.isLoading -> {
+                CircularProgressIndicator()
+            }
+
+            uiState.errorMessage != null -> {
+                Text("Error: ${uiState.errorMessage}", color = MaterialTheme.colorScheme.error)
+            }
+
+            uiState.feedResources.isEmpty() -> {
+                Text("No resources found.")
+            }
+
+            else -> {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(uiState.feedResources) { resource ->
+                        ResourceCard(
+                            resource = resource,
+                            resourceViewModel = resourceViewModel,   // ⭐ ADD THIS
+                            onClick = onResourceClick
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun ResourceCard(
+    resource: Resource,
+    resourceViewModel: ResourceViewModel,
+    onClick: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val safeId = resource.id ?: ""   // <- CRASH PROTECTION
+
+    val inProgress by remember {
+        derivedStateOf { resourceViewModel.isBookmarkInProgress(safeId) }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                if (safeId.isNotEmpty()) onClick(safeId)
+            },
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+
+                Text(
+                    resource.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+
+                IconButton(
+                    onClick = {
+                        if (safeId.isNotEmpty()) {
+                            if (resource.isBookmarked)
+                                resourceViewModel.unBookmark(safeId)
+                            else
+                                resourceViewModel.bookmark(safeId)
+                        }
+                    },
+                    enabled = !inProgress
+                ) {
+                    Icon(
+                        imageVector = if (resource.isBookmarked)
+                            Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        contentDescription = "Bookmark"
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text("${resource.fileType} | ${resource.subject}", style = MaterialTheme.typography.bodySmall)
+
+            Spacer(Modifier.height(8.dp))
+            resource.description?.let {
+                Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = {
+                val url = RetrofitClient.FILE_BASE_URL + "/" + resource.fileUrl.trimStart('/')
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }) {
+                Text("View File")
+            }
+        }
+    }
+}
+
+
+
 // --- Main Screen Structure (Updated to include PostScreen) ---
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1019,8 +2190,25 @@ fun MainScreen(mainNavController: NavHostController, authViewModel: AuthViewMode
                     }  ,
                     icon = { Icon(Icons.Outlined.Person, contentDescription = null) }
                 )
-                NavigationDrawerItem(label = { Text("My Uploads") }, selected = false, onClick = { mainNavController.navigate(EduLinkDestinations.PROFILE_ROUTE); scope.launch { drawerState.close() } } , icon = { Icon(Icons.Default.Upload, contentDescription = null) } )
-                NavigationDrawerItem(label = { Text("My Bookmarks") }, selected = false, onClick = { mainNavController.navigate(EduLinkDestinations.PROFILE_ROUTE); scope.launch { drawerState.close() } } , icon = { Icon(Icons.Default.Star, contentDescription = null) } )
+                NavigationDrawerItem(
+                    label = { Text("My Uploads") },
+                    selected = false,
+                    onClick = {
+                        mainNavController.navigate(EduLinkDestinations.MY_UPLOADS_ROUTE)
+                        scope.launch { drawerState.close() }
+                    },
+                    icon = { Icon(Icons.Default.Upload, contentDescription = null) }
+                )
+
+                NavigationDrawerItem(
+                    label = { Text("My Bookmarks") },
+                    selected = false,
+                    onClick = {
+                        mainNavController.navigate(EduLinkDestinations.MY_BOOKMARKS_ROUTE)
+                        scope.launch { drawerState.close() }
+                    },
+                    icon = { Icon(Icons.Default.Star, contentDescription = null) }
+                )
                 NavigationDrawerItem(label = { Text("Settings") }, selected = false, onClick = { mainNavController.navigate(EduLinkDestinations.SETTINGS_ROUTE); scope.launch { drawerState.close() } } , icon = { Icon(Icons.Default.Settings, contentDescription = null) } )
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 NavigationDrawerItem(label = { Text("Help & Support") }, selected = false, onClick = { mainNavController.navigate(EduLinkDestinations.HELP_ROUTE); scope.launch { drawerState.close() } } , icon = { Icon(Icons.AutoMirrored.Filled.LiveHelp, contentDescription = null) } )
@@ -1049,14 +2237,25 @@ fun MainScreen(mainNavController: NavHostController, authViewModel: AuthViewMode
                 startDestination = BottomNavItem.Resources.route,
                 modifier = Modifier.padding(paddingValues)
             ) {
-                composable (BottomNavItem.Resources.route) { PlaceholderScreen(BottomNavItem.Resources.label) }
+                composable (BottomNavItem.Resources.route) {
+                    ResourcesScreen(resourceViewModel) { resourceId ->
+                        mainNavController.navigate("resource_details/$resourceId")
+                    }
+                }
                 composable (BottomNavItem.Post.route) { PostScreen(resourceViewModel) } // NEW POST SCREEN
                 composable (BottomNavItem.Discussion.route) { PlaceholderScreen(BottomNavItem.Discussion.label) }
-                composable (BottomNavItem.News.route) { PlaceholderScreen(BottomNavItem.News.label) }
+                composable(BottomNavItem.News.route) {
+                    NewsScreen()
+                }
+                composable(BottomNavItem.Discussion.route) {
+                    val username = authViewModel.uiState.user?.name ?: "Guest"
+                    ForumScreen(username = username)
+                }
             }
         }
     }
 }
+
 // --- Utility Composables (implementations for completeness) ---
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
